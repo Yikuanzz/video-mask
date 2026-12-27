@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "Video Mask · 视频区域遮罩",
+  "version": "0.1.0",
+  "description": "手动框选视频字幕区域，切换字幕显示模式并在本地记忆。",
+  "permissions": ["storage", "activeTab"],
+  "action": { "default_title": "Video Mask", "default_popup": "popup.html" },
+  "content_scripts": [{
+    "matches": ["http://*/*", "https://*/*"],
+    "js": ["content.js"],
+    "run_at": "document_idle",
+    "all_frames": false
+  }]
+}
