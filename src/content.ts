@@ -8,7 +8,7 @@ type ExtensionAPI = {
   storage: { local: {
     get: (key: string) => Promise<Record<string, unknown>>;
     set: (data: Record<string, unknown>) => Promise<void>;
-  } };
+  }; onChanged?: { addListener: (fn: (changes: Record<string, { newValue?: unknown }>, area: string) => void) => void } };
   runtime: { onMessage: { addListener: (fn: (
     message: { kind?: string }, sender: unknown, respond: (value: unknown) => void
   ) => void) => void } };
@@ -18,6 +18,7 @@ let video: HTMLVideoElement | null = null;
 let videoKey = '';
 let generation = 0;
 let revision = 0;
+let enabledRevision = 0;
 let state: Settings = { regions: [], mode: 'both' };
 let temporary = false;
 let frame = 0;
@@ -27,8 +28,26 @@ const ui = new MaskUI((regions, mode) => {
   state = { regions, mode };
   ui.update(regions, mode);
   if (videoKey && api) void api.storage.local.set({ ['video-mask:' + videoKey]: state }).catch(console.warn);
+}, enabled => {
+  enabledRevision++;
+  if (api) void api.storage.local.set({ 'video-mask:enabled': enabled }).catch(console.warn);
 });
 ui.update(state.regions, state.mode);
+if (api) {
+  const loadEnabledRevision = enabledRevision;
+  void api.storage.local.get('video-mask:enabled').then(result => {
+    if (enabledRevision === loadEnabledRevision && typeof result['video-mask:enabled'] === 'boolean') {
+      ui.setEnabled(result['video-mask:enabled'] as boolean);
+    }
+  }).catch(console.warn);
+  api.storage.onChanged?.addListener((changes, area) => {
+    const value = changes['video-mask:enabled']?.newValue;
+    if (area === 'local' && typeof value === 'boolean') {
+      enabledRevision++;
+      ui.setEnabled(value);
+    }
+  });
+}
 
 function scheduleLayout() {
   if (frame) return;

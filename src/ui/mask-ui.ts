@@ -48,7 +48,7 @@ const css = `
   content: ''; width: 20px; height: 20px; border-radius: 5px; background: var(--accent);
   box-shadow: inset 0 0 0 5px var(--accent), inset 0 0 0 7px var(--ink);
 }
-button, select, input { font: inherit; color: inherit; }
+button, input { font: inherit; color: inherit; }
 button, select, input[type=text] {
   min-width: 0; height: 32px; background: var(--field); border: 1px solid var(--line);
   border-radius: 6px; padding: 0 10px;
@@ -69,7 +69,20 @@ select {
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16'%3E%3Cpath d='m4 6 4 4 4-4' fill='none' stroke='%23b9c5d9' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
   background-repeat: no-repeat; background-position: right 8px center;
 }
-select option { background: var(--field); color: var(--text); }
+.dropdown { position: relative; min-width: 0; }
+.dropdown-trigger { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--text); text-align: left; }
+.dropdown-trigger::after { content: ''; width: 7px; height: 7px; border-right: 2px solid var(--muted); border-bottom: 2px solid var(--muted); transform: rotate(45deg); margin: -4px 2px 0 0; flex: none; }
+.dropdown-trigger[aria-expanded=true] { border-color: var(--accent); }
+.dropdown-trigger[aria-expanded=true]::after { transform: rotate(225deg); margin-top: 4px; }
+.dropdown-menu { display: grid; gap: 2px; padding: 4px; margin-top: 4px; border: 1px solid var(--line); border-radius: 8px; background: #252e3e; box-shadow: 0 5px 12px #0b102444; }
+.dropdown-menu[hidden] { display: none; }
+.dropdown-option { width: 100%; height: 28px; border: 0; background: transparent; color: var(--text); text-align: left; }
+.dropdown-option[aria-selected=true] { background: #454566; color: #e0ddff; }
+.power { display: inline-flex; align-items: center; gap: 6px; padding: 0 8px; }
+.power-track { width: 26px; height: 15px; border-radius: 12px; background: #596477; position: relative; }
+.power-track::after { content: ''; position: absolute; width: 11px; height: 11px; left: 2px; top: 2px; border-radius: 50%; background: #fff; }
+.power[aria-checked=true] .power-track { background: #766fea; }
+.power[aria-checked=true] .power-track::after { left: 13px; }
 input[type=text] { width: 100%; color: var(--text); }
 input[type=checkbox] { accent-color: var(--accent); width: 18px; height: 18px; margin: 6px 0; }
 input[type=color] { width: 100%; height: 32px; padding: 3px; background: var(--field); border: 1px solid var(--line); border-radius: 6px; cursor: pointer; }
@@ -89,6 +102,12 @@ export class MaskUI {
   private editing = false;
   private collapsed = false;
   private temporary = false;
+  private enabled = true;
+  private closeDropdown: (() => void) | null = null;
+  private onEnabledChange: (enabled: boolean) => void;
+  private outsidePointer = (event: PointerEvent) => {
+    if (!event.composedPath().includes(this.host)) this.closeDropdown?.();
+  };
   private selected: string | null = null;
   private drawType: MaskRegion['type'] = 'zh';
   private drag: Drag | null = null;
@@ -101,8 +120,9 @@ export class MaskUI {
     }
   };
 
-  constructor(onChange: (regions: MaskRegion[], mode: Mode) => void) {
+  constructor(onChange: (regions: MaskRegion[], mode: Mode) => void, onEnabledChange: (enabled: boolean) => void = () => {}) {
     this.onChange = onChange;
+    this.onEnabledChange = onEnabledChange;
     const style = document.createElement('style');
     style.textContent = css;
     this.frame.className = 'frame';
@@ -120,7 +140,11 @@ export class MaskUI {
     this.bar.addEventListener('click', e => e.stopPropagation());
     this.bar.addEventListener('pointerdown', e => e.stopPropagation());
     this.bar.addEventListener('keydown', e => { if (e.key !== 'Escape') e.stopPropagation(); });
+    this.root.addEventListener('pointerdown', e => {
+      if (!(e.target instanceof Element) || !e.target.closest('.dropdown')) this.closeDropdown?.();
+    });
     document.addEventListener('keydown', this.onKey);
+    document.addEventListener('pointerdown', this.outsidePointer, true);
     this.render();
   }
 
@@ -155,7 +179,14 @@ export class MaskUI {
     this.renderMasks();
   }
 
+  setEnabled(value: boolean): void {
+    this.enabled = value;
+    if (!value) { this.editing = false; this.pointerCancel(); }
+    this.render();
+  }
+
   toggleEditor(): void {
+    if (!this.enabled) return;
     this.editing = !this.editing;
     this.collapsed = false;
     this.drag = null;
@@ -166,6 +197,8 @@ export class MaskUI {
 
   destroy(): void {
     document.removeEventListener('keydown', this.onKey);
+    document.removeEventListener('pointerdown', this.outsidePointer, true);
+    this.closeDropdown?.();
     this.host.remove();
   }
 
@@ -185,7 +218,7 @@ export class MaskUI {
 
   private renderMasks(): void {
     this.masks.replaceChildren();
-    if (this.temporary || this.editing) return;
+    if (!this.enabled || this.temporary || this.editing) return;
     for (const r of this.regions.filter(r => this.shouldMask(r))) {
       const el = document.createElement('div');
       el.className = 'mask';
@@ -233,17 +266,67 @@ export class MaskUI {
     return b;
   }
 
-  private select<T extends string>(options: [T, string][], value: T, change: (v: T) => void): HTMLSelectElement {
-    const el = document.createElement('select');
+  private select<T extends string>(options: [T, string][], value: T, change: (v: T) => void): HTMLElement {
+    const wrapper = document.createElement('div');
+    wrapper.className = 'dropdown';
+    const trigger = document.createElement('button');
+    trigger.type = 'button';
+    trigger.className = 'dropdown-trigger';
+    trigger.textContent = options.find(([key]) => key === value)?.[1] ?? '请选择';
+    trigger.setAttribute('role', 'combobox');
+    trigger.setAttribute('aria-expanded', 'false');
+    trigger.setAttribute('aria-haspopup', 'listbox');
+    const menu = document.createElement('div');
+    menu.className = 'dropdown-menu';
+    menu.setAttribute('role', 'listbox');
+    menu.hidden = true;
+    const items: HTMLButtonElement[] = [];
+    const close = () => {
+      menu.hidden = true;
+      trigger.setAttribute('aria-expanded', 'false');
+      if (this.closeDropdown === close) this.closeDropdown = null;
+    };
+    const open = () => {
+      this.closeDropdown?.();
+      menu.hidden = false;
+      trigger.setAttribute('aria-expanded', 'true');
+      this.closeDropdown = close;
+    };
     for (const [key, name] of options) {
-      const option = document.createElement('option');
-      option.value = key;
-      option.textContent = name;
-      el.append(option);
+      const item = document.createElement('button');
+      item.type = 'button';
+      item.className = 'dropdown-option';
+      item.setAttribute('role', 'option');
+      item.setAttribute('aria-selected', String(key === value));
+      item.textContent = name;
+      item.addEventListener('click', () => {
+        trigger.textContent = name;
+        for (const option of items) option.setAttribute('aria-selected', String(option === item));
+        close();
+        trigger.focus();
+        change(key);
+      });
+      items.push(item);
+      menu.append(item);
     }
-    el.value = value;
-    el.addEventListener('change', () => change(el.value as T));
-    return el;
+    trigger.addEventListener('click', () => { if (menu.hidden) open(); else close(); });
+    wrapper.addEventListener('keydown', event => {
+      if (event.key === 'Escape' && !menu.hidden) {
+        event.preventDefault(); event.stopPropagation(); close(); trigger.focus(); return;
+      }
+      if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+      event.preventDefault(); event.stopPropagation();
+      if (menu.hidden) open();
+      const index = items.indexOf(this.root.activeElement as HTMLButtonElement);
+      const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1
+        : event.key === 'ArrowDown' ? (index + 1) % items.length : (index < 0 ? items.length - 1 : (index + items.length - 1) % items.length);
+      items[next]?.focus();
+    });
+    wrapper.addEventListener('focusout', () => {
+      queueMicrotask(() => { if (!wrapper.contains(this.root.activeElement)) close(); });
+    });
+    wrapper.append(trigger, menu);
+    return wrapper;
   }
 
   private row(): HTMLDivElement {
@@ -255,19 +338,32 @@ export class MaskUI {
   private label(text: string, control: HTMLElement): HTMLLabelElement {
     const label = document.createElement('label');
     label.append(document.createTextNode(text), control);
+    control.querySelector('[role=combobox]')?.setAttribute('aria-label', text);
     return label;
   }
 
   private renderBar(): void {
+    this.closeDropdown?.();
     this.bar.replaceChildren();
     this.bar.classList.toggle('collapsed', this.collapsed);
     const header = this.row();
     const title = document.createElement('span');
     title.className = 'title';
     title.textContent = '字幕遮罩';
-    header.append(title, this.button(this.collapsed ? '展开' : '收起', () => { this.collapsed = !this.collapsed; if (this.collapsed) this.editing = false; this.render(); }));
+    const power = this.button('', () => {
+      this.setEnabled(!this.enabled);
+      this.onEnabledChange(this.enabled);
+    });
+    power.className = 'power';
+    power.setAttribute('role', 'switch');
+    power.setAttribute('aria-checked', String(this.enabled));
+    power.setAttribute('aria-label', '字幕遮罩总开关');
+    const track = document.createElement('span');
+    track.className = 'power-track';
+    power.append(document.createTextNode(this.enabled ? '开启' : '关闭'), track);
+    header.append(title, power, this.button(this.collapsed ? '展开' : '收起', () => { this.collapsed = !this.collapsed; if (this.collapsed) this.editing = false; this.render(); }));
     this.bar.append(header);
-    if (this.collapsed) return;
+    if (this.collapsed || !this.enabled) return;
     const modeRow = this.row();
     for (const [mode, name] of modes) modeRow.append(this.button(name, () => { this.mode = mode; this.emit(); }, this.mode === mode));
     modeRow.append(this.button(this.editing ? '完成编辑' : '编辑区域', () => this.toggleEditor(), this.editing));
